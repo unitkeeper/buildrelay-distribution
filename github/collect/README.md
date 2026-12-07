@@ -36,6 +36,8 @@ The default download path is `https://github.com/unitkeeper/buildrelay-distribut
 
 To download alongside a long native build, prepare the pinned raw binary under `RUNNER_TEMP` and pass its absolute path as `collector-path`. The action copies the file into its private directory and checks the byte limit and the same required SHA-256 before running the copy. Leave the input empty to use the default verified HTTPS download.
 
+Set `advisory-build-log-timeout` to a duration from `250ms` to `8s` to bound export of the best-effort Xcode build log in overhead-sensitive jobs. Export that exceeds this deadline leaves advisory build tasks unavailable. The independent timing-summary and test-inventory reads keep their normal budgets.
+
 Set `diagnostics: 'true'` with a collector version that supports `--timings-json` to print download or copy, digest, and collection durations. Collector diagnostics contain fixed stage names, integer millisecond durations, and outcomes.
 
 The action uses the job’s existing GitHub permissions and needs no credentials of its own. Evidence stays local to the customer’s runner. Fork and Dependabot data can support advisory observations from an isolated `pull_request` workflow. Keep these observations out of trusted finalization. Run the action from the official distribution repository and use a trusted workflow configuration to select the pins. Raw timing output and `.xcresult` remain at their original locations.

@@ -16,6 +16,7 @@ expected_digest=${BUILDRELAY_COLLECT_SHA256:-}
 base_url=${BUILDRELAY_COLLECT_MIRROR:-https://github.com/unitkeeper/buildrelay-distribution/releases/download}
 prepared_binary=${BUILDRELAY_COLLECT_PREPARED_BINARY:-}
 diagnostics=${BUILDRELAY_COLLECT_DIAGNOSTICS:-false}
+advisory_timeout=${BUILDRELAY_COLLECT_ADVISORY_TIMEOUT:-}
 runner_temp=${RUNNER_TEMP:-}
 workflow_output=${GITHUB_OUTPUT:-}
 
@@ -132,6 +133,9 @@ fi
 arguments=(collect --run "$run_file" --out "$bundle")
 if [[ -n $report_config ]]; then
   arguments+=(--runner-report-config "$report_config")
+fi
+if [[ -n $advisory_timeout ]]; then
+  arguments+=(--advisory-build-log-timeout "$advisory_timeout")
 fi
 run_collector() {
   if [[ $diagnostics == true ]]; then

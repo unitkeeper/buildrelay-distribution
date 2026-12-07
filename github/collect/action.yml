@@ -18,6 +18,9 @@ inputs:
   collector-path:
     description: Optional path to a prepared collector binary under runner temp. The digest is still verified.
     required: false
+  advisory-build-log-timeout:
+    description: Optional Go duration from 250ms to 8s for exporting the advisory Xcode build log.
+    required: false
   diagnostics:
     description: Set true to print bounded wrapper and collector timing diagnostics.
     required: false
@@ -49,6 +52,7 @@ runs:
         BUILDRELAY_COLLECT_VERSION: ${{ inputs.collector-version }}
         BUILDRELAY_COLLECT_SHA256: ${{ inputs.collector-sha256 }}
         BUILDRELAY_COLLECT_PREPARED_BINARY: ${{ inputs.collector-path }}
+        BUILDRELAY_COLLECT_ADVISORY_TIMEOUT: ${{ inputs.advisory-build-log-timeout }}
         BUILDRELAY_COLLECT_DIAGNOSTICS: ${{ inputs.diagnostics }}
         BUILDRELAY_COLLECT_MIRROR: ${{ inputs.mirror-base-url }}
       run: bash "$GITHUB_ACTION_PATH/collect.sh"
