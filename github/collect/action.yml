@@ -15,6 +15,12 @@ inputs:
   collector-sha256:
     description: Expected lowercase SHA-256 of the raw Darwin arm64 binary.
     required: true
+  collector-path:
+    description: Optional path to a prepared collector binary under runner temp. The digest is still verified.
+    required: false
+  diagnostics:
+    description: Set true to print bounded wrapper and collector timing diagnostics.
+    required: false
   mirror-base-url:
     description: Optional HTTPS base URL serving the same release tag and binary filename.
     required: false
@@ -42,5 +48,7 @@ runs:
         BUILDRELAY_COLLECT_REPORT_CONFIG: ${{ inputs.runner-report-config }}
         BUILDRELAY_COLLECT_VERSION: ${{ inputs.collector-version }}
         BUILDRELAY_COLLECT_SHA256: ${{ inputs.collector-sha256 }}
+        BUILDRELAY_COLLECT_PREPARED_BINARY: ${{ inputs.collector-path }}
+        BUILDRELAY_COLLECT_DIAGNOSTICS: ${{ inputs.diagnostics }}
         BUILDRELAY_COLLECT_MIRROR: ${{ inputs.mirror-base-url }}
       run: bash "$GITHUB_ACTION_PATH/collect.sh"

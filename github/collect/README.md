@@ -34,6 +34,10 @@ Pass the optional `runner-report-config` input with a local JSON file containing
 
 The default download path is `https://github.com/unitkeeper/buildrelay-distribution/releases/download/<TAG>/buildrelay-darwin-arm64`. Optionally set `mirror-base-url` to an HTTPS base URL that serves `<TAG>/buildrelay-darwin-arm64` relative to that base. A mirror uses the same reviewed digest. Mirror URLs can include a host, port, and simple path. Use a base URL without credentials, query parameters, or fragments.
 
+To download alongside a long native build, prepare the pinned raw binary under `RUNNER_TEMP` and pass its absolute path as `collector-path`. The action copies the file into its private directory and checks the byte limit and the same required SHA-256 before running the copy. Leave the input empty to use the default verified HTTPS download.
+
+Set `diagnostics: 'true'` with a collector version that supports `--timings-json` to print download or copy, digest, and collection durations. Collector diagnostics contain fixed stage names, integer millisecond durations, and outcomes.
+
 The action uses the job’s existing GitHub permissions and needs no credentials of its own. Evidence stays local to the customer’s runner. Fork and Dependabot data can support advisory observations from an isolated `pull_request` workflow. Keep these observations out of trusted finalization. Run the action from the official distribution repository and use a trusted workflow configuration to select the pins. Raw timing output and `.xcresult` remain at their original locations.
 
 GitHub references for [composite actions](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runs-for-composite-actions), [action pinning](https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions), and [step outcomes](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#steps-context).
