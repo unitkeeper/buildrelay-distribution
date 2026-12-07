@@ -1,0 +1,73 @@
+# Enrolled staging example. Review the native hook and release pins before copying.
+# Copy runner-handoff.py to ci/buildrelay-runner-handoff.py in the enrolled repository.
+name: Collect enrolled iOS staging evidence
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      BUILDRELAY_ORGANIZATION_ID: ${{ vars.BUILDRELAY_ORGANIZATION_ID }}
+      BUILDRELAY_ENROLLMENT_ID: ${{ vars.BUILDRELAY_ENROLLMENT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run your enrolled native build hook
+        id: native
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version | grep -qx 'Xcode 27.2'
+          xcodebuild -version | grep -qx 'Build version 27B52'
+          # Connect this line to your checked-in hook. It writes a run JSON to
+          # the supplied path on success or failure and preserves the native exit.
+          umask 077
+          status=0
+          /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            ./ci/buildrelay-native-build "$RUNNER_TEMP/buildrelay-run.json" || status=$?
+          printf 'exit-code=%s\n' "$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Prepare the scoped runner observation
+        id: handoff
+        if: ${{ !cancelled() && steps.native.outputs.exit-code != '' }}
+        continue-on-error: true
+        env:
+          BUILDRELAY_NATIVE_EXIT: ${{ steps.native.outputs.exit-code }}
+        run: python3 -I ci/buildrelay-runner-handoff.py prepare
+
+      - name: Collect policy-filtered BuildRelay evidence
+        id: collect
+        if: ${{ !cancelled() && steps.handoff.outcome == 'success' }}
+        continue-on-error: true
+        # Replace the example commit, tag, and digest with the three reviewed release pins.
+        uses: unitkeeper/buildrelay-distribution/github/collect@0000000000000000000000000000000000000000
+        with:
+          run-file: ${{ runner.temp }}/buildrelay-runner-handoff/run.json
+          runner-report-config: ${{ runner.temp }}/buildrelay-runner-handoff/policy.json
+          collector-version: v0.0.0
+          collector-sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+
+      - name: Submit the redacted runner report
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          BUILDRELAY_RUNNER_REPORT: ${{ steps.collect.outputs.runner-report-path }}
+        run: python3 -I ci/buildrelay-runner-handoff.py submit
+
+      - name: Remove temporary runner credentials
+        if: ${{ always() && steps.handoff.outcome != 'skipped' }}
+        continue-on-error: true
+        run: python3 -I ci/buildrelay-runner-handoff.py cleanup
