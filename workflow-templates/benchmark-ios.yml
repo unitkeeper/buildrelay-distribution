@@ -1,0 +1,352 @@
+# Install on the protected default branch as .github/workflows/buildrelay-benchmark.yml.
+name: BuildRelay iOS benchmark
+run-name: BuildRelay benchmark ${{ inputs.baseline_dispatch_id }} ${{ inputs.candidate_dispatch_id }}
+
+"on":
+  workflow_dispatch:
+    inputs:
+      baseline_dispatch_id:
+        description: Registered baseline dispatch UUIDv7
+        required: true
+        type: string
+      candidate_dispatch_id:
+        description: Registered candidate dispatch UUIDv7
+        required: true
+        type: string
+      baseline_plan_id:
+        description: Reserved baseline plan UUIDv7
+        required: true
+        type: string
+      candidate_plan_id:
+        description: Reserved candidate plan UUIDv7
+        required: true
+        type: string
+      first_arm:
+        description: Registered first arm
+        required: true
+        type: choice
+        options: [baseline, candidate]
+
+permissions: {}
+
+env:
+  BUILDRELAY_APPROVED_WORKFLOW_REF: ${{ vars.BUILDRELAY_BENCHMARK_WORKFLOW_REF }}
+  BUILDRELAY_REF_PROTECTED: ${{ github.ref_protected }}
+  BUILDRELAY_PUBLIC_ORIGIN: ${{ vars.BUILDRELAY_PUBLIC_ORIGIN }}
+  BUILDRELAY_DISTRIBUTION_REVISION: ${{ vars.BUILDRELAY_DISTRIBUTION_REVISION }}
+  BUILDRELAY_BENCHMARK_HANDOFF_SHA256: ${{ vars.BUILDRELAY_BENCHMARK_HANDOFF_SHA256 }}
+  BUILDRELAY_COLLECTOR_VERSION: ${{ vars.BUILDRELAY_BENCHMARK_COLLECTOR_VERSION }}
+  BUILDRELAY_COLLECTOR_SHA256: ${{ vars.BUILDRELAY_BENCHMARK_COLLECTOR_SHA256 }}
+  BUILDRELAY_TRUST_BASE64: ${{ vars.BUILDRELAY_PLAN_TRUST_BASE64 }}
+  BUILDRELAY_BASELINE_PLAN_ID: ${{ inputs.baseline_plan_id }}
+  BUILDRELAY_CANDIDATE_PLAN_ID: ${{ inputs.candidate_plan_id }}
+  BUILDRELAY_BASELINE_DISPATCH_ID: ${{ inputs.baseline_dispatch_id }}
+  BUILDRELAY_CANDIDATE_DISPATCH_ID: ${{ inputs.candidate_dispatch_id }}
+  BUILDRELAY_FIRST_ARM: ${{ inputs.first_arm }}
+  BUILDRELAY_RUNNER_CLASS: ${{ vars.BUILDRELAY_BENCHMARK_RUNNER_CLASS }}
+  BUILDRELAY_RUNNER_IMAGE: ${{ vars.BUILDRELAY_BENCHMARK_RUNNER_IMAGE }}
+
+jobs:
+  prepare:
+    if: ${{ github.ref_protected && github.ref_name == github.event.repository.default_branch && github.workflow_ref == vars.BUILDRELAY_BENCHMARK_WORKFLOW_REF }}
+    runs-on: &control_runner
+      group: ${{ vars.BUILDRELAY_CONTROL_RUNNER_GROUP }}
+      labels: [self-hosted, macOS, ARM64, '${{ vars.BUILDRELAY_CONTROL_RUNNER_LABEL }}']
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      baseline_snapshot: ${{ steps.baseline_snapshot.outputs.artifact-id }}
+      candidate_snapshot: ${{ steps.candidate_snapshot.outputs.artifact-id }}
+      baseline_plan: ${{ steps.baseline_plan.outputs.artifact-id }}
+      candidate_plan: ${{ steps.candidate_plan.outputs.artifact-id }}
+      baseline_prepare_id: ${{ steps.baseline_prepare.outputs.artifact-id }}
+      baseline_prepare_digest: ${{ steps.baseline_prepare.outputs.artifact-digest }}
+      candidate_prepare_id: ${{ steps.candidate_prepare.outputs.artifact-id }}
+      candidate_prepare_digest: ${{ steps.candidate_prepare.outputs.artifact-digest }}
+    steps:
+      - &bootstrap
+        name: Verify the pinned BuildRelay handoff helper
+        shell: /usr/bin/python3 -I {0}
+        run: |
+          import hashlib, http.client, os, re
+          from pathlib import Path
+          revision = os.environ['BUILDRELAY_DISTRIBUTION_REVISION']
+          digest = os.environ['BUILDRELAY_BENCHMARK_HANDOFF_SHA256']
+          if not re.fullmatch(r'[0-9a-f]{40}', revision) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+              raise SystemExit('Expected an approved helper revision and checksum')
+          root = Path(os.environ['RUNNER_TEMP']) / 'buildrelay-bootstrap'
+          root.mkdir(mode=0o700)
+          conn = http.client.HTTPSConnection('raw.githubusercontent.com', timeout=15)
+          try:
+              conn.request('GET', f'/unitkeeper/buildrelay-distribution/{revision}/workflow-templates/benchmark-handoff.py',
+                           headers={'accept-encoding': 'identity'})
+              response = conn.getresponse()
+              body = response.read(65537)
+          finally:
+              conn.close()
+          if response.status != 200 or not 0 < len(body) <= 65536 or hashlib.sha256(body).hexdigest() != digest:
+              raise SystemExit('BuildRelay handoff integrity check failed')
+          fd = os.open(root / 'benchmark-handoff.py', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+          with os.fdopen(fd, 'wb') as target:
+              target.write(body)
+      - name: Claim both prepare plans and renew eligible leases
+        id: claim
+        shell: bash
+        run: /usr/bin/python3 -I "$RUNNER_TEMP/buildrelay-bootstrap/benchmark-handoff.py" claim
+      - name: Check out the pinned application base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.claim.outputs.base_commit_sha }}
+          path: application
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Validate and package each plan's input tree
+        shell: bash
+        run: /usr/bin/python3 -I "$RUNNER_TEMP/buildrelay-bootstrap/benchmark-handoff.py" prepare
+      - name: Upload the baseline input snapshot
+        id: baseline_snapshot
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildrelay-snapshot-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/snapshot-baseline/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Upload the candidate input snapshot
+        id: candidate_snapshot
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildrelay-snapshot-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/snapshot-candidate/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Retain the baseline prepare attestation
+        id: baseline_prepare
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildrelay-prepare-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/snapshot-baseline/prepared.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Retain the candidate prepare attestation
+        id: candidate_prepare
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildrelay-prepare-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/snapshot-candidate/prepared.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the signed baseline envelope
+        id: baseline_plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildrelay-plan-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/dispatch-plan-baseline/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the signed candidate envelope
+        id: candidate_plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildrelay-plan-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/dispatch-plan-candidate/
+          if-no-files-found: error
+          retention-days: 1
+      - &cleanup
+        name: Remove private handoff files
+        if: ${{ always() }}
+        shell: /usr/bin/python3 -I {0}
+        run: |
+          import os, shutil
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']).resolve(strict=True) / 'buildrelay-bootstrap'
+          if root.is_symlink():
+              root.unlink()
+          elif root.is_dir():
+              shutil.rmtree(root)
+
+  first_arm:
+    name: ${{ inputs.first_arm }}
+    needs: prepare
+    runs-on: &arm_runner
+      group: ${{ vars.BUILDRELAY_EPHEMERAL_RUNNER_GROUP }}
+      labels: [self-hosted, macOS, ARM64, '${{ vars.BUILDRELAY_EPHEMERAL_RUNNER_LABEL }}']
+    permissions: {}
+    timeout-minutes: 60
+    env:
+      BUILDRELAY_JOB_ROLE: ${{ inputs.first_arm }}
+      BUILDRELAY_SNAPSHOT_ARTIFACT_ID: ${{ inputs.first_arm == 'baseline' && needs.prepare.outputs.baseline_snapshot || needs.prepare.outputs.candidate_snapshot }}
+      BUILDRELAY_PLAN_ARTIFACT_ID: ${{ inputs.first_arm == 'baseline' && needs.prepare.outputs.baseline_plan || needs.prepare.outputs.candidate_plan }}
+    outputs: &arm_outputs
+      result_id: ${{ steps.result.outputs.artifact-id }}
+      result_digest: ${{ steps.result.outputs.artifact-digest }}
+      bundle_id: ${{ steps.bundle.outputs.artifact-id }}
+      bundle_digest: ${{ steps.bundle.outputs.artifact-digest }}
+    steps: &arm_steps
+      - *bootstrap
+      - name: Download the exact prepared snapshot
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ env.BUILDRELAY_SNAPSHOT_ARTIFACT_ID }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/prepared-snapshot
+          digest-mismatch: error
+      - name: Download the exact signed arm envelope
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ env.BUILDRELAY_PLAN_ARTIFACT_ID }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/signed-plan
+          digest-mismatch: error
+      - name: Run the signed iOS validation
+        id: execution
+        shell: bash
+        run: /usr/bin/python3 -I "$RUNNER_TEMP/buildrelay-bootstrap/benchmark-handoff.py" run
+      - name: Retain the bounded native result
+        id: result
+        if: ${{ !cancelled() && steps.execution.outputs.result_available == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildrelay-result-${{ env.BUILDRELAY_JOB_ROLE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/publish/result.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Retain the bounded result bundle in GitHub
+        id: bundle
+        if: ${{ !cancelled() && steps.execution.outputs.bundle_available == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildrelay-xcresult-${{ env.BUILDRELAY_JOB_ROLE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/publish/bundle/
+          if-no-files-found: error
+          retention-days: 1
+      - *cleanup
+
+  second_arm:
+    name: ${{ inputs.first_arm == 'baseline' && 'candidate' || 'baseline' }}
+    needs: [prepare, first_arm]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: *arm_runner
+    permissions: {}
+    timeout-minutes: 60
+    env:
+      BUILDRELAY_JOB_ROLE: ${{ inputs.first_arm == 'baseline' && 'candidate' || 'baseline' }}
+      BUILDRELAY_SNAPSHOT_ARTIFACT_ID: ${{ inputs.first_arm == 'baseline' && needs.prepare.outputs.candidate_snapshot || needs.prepare.outputs.baseline_snapshot }}
+      BUILDRELAY_PLAN_ARTIFACT_ID: ${{ inputs.first_arm == 'baseline' && needs.prepare.outputs.candidate_plan || needs.prepare.outputs.baseline_plan }}
+    outputs: *arm_outputs
+    steps: *arm_steps
+
+  finalize:
+    needs: [prepare, first_arm, second_arm]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: *control_runner
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - *bootstrap
+      - name: Download the baseline prepare plan for decoder binding
+        id: baseline_plan
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.baseline_plan }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/inspect-plan-baseline
+          digest-mismatch: error
+      - name: Download the candidate prepare plan for decoder binding
+        id: candidate_plan
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.candidate_plan }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/inspect-plan-candidate
+          digest-mismatch: error
+      - name: Download the baseline prepare metadata archive
+        id: baseline_prepare
+        if: ${{ !cancelled() && needs.prepare.outputs.baseline_prepare_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.baseline_prepare_id }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/metadata-prepare-baseline
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Download the candidate prepare metadata archive
+        id: candidate_prepare
+        if: ${{ !cancelled() && needs.prepare.outputs.candidate_prepare_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.candidate_prepare_id }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/metadata-prepare-candidate
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Download the first-arm result metadata archive
+        id: first_metadata
+        if: ${{ !cancelled() && needs.first_arm.outputs.result_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.first_arm.outputs.result_id }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/metadata-result-first
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Download the second-arm result metadata archive
+        id: second_metadata
+        if: ${{ !cancelled() && needs.second_arm.outputs.result_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.second_arm.outputs.result_id }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/metadata-result-second
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Download the exact first-arm XCResult archive
+        id: first_bundle
+        if: ${{ !cancelled() && needs.first_arm.outputs.bundle_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.first_arm.outputs.bundle_id }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/inspect-first
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Download the exact second-arm XCResult archive
+        id: second_bundle
+        if: ${{ !cancelled() && needs.second_arm.outputs.bundle_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.second_arm.outputs.bundle_id }}
+          path: ${{ runner.temp }}/buildrelay-bootstrap/inspect-second
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Request independent receipt reconciliation
+        env:
+          BUILDRELAY_RUNNER_INITIAL_STATE_TRUST_BASE64: ${{ vars.BUILDRELAY_RUNNER_INITIAL_STATE_TRUST_BASE64 }}
+          BASELINE_PLAN_VERIFIED: ${{ steps.baseline_plan.outcome == 'success' }}
+          CANDIDATE_PLAN_VERIFIED: ${{ steps.candidate_plan.outcome == 'success' }}
+          BASELINE_PREPARE_ID: ${{ needs.prepare.outputs.baseline_prepare_id }}
+          BASELINE_PREPARE_DIGEST: ${{ needs.prepare.outputs.baseline_prepare_digest }}
+          BASELINE_PREPARE_VERIFIED: ${{ steps.baseline_prepare.outcome == 'success' }}
+          CANDIDATE_PREPARE_ID: ${{ needs.prepare.outputs.candidate_prepare_id }}
+          CANDIDATE_PREPARE_DIGEST: ${{ needs.prepare.outputs.candidate_prepare_digest }}
+          CANDIDATE_PREPARE_VERIFIED: ${{ steps.candidate_prepare.outcome == 'success' }}
+          FIRST_RESULT_ID: ${{ needs.first_arm.outputs.result_id }}
+          FIRST_RESULT_DIGEST: ${{ needs.first_arm.outputs.result_digest }}
+          FIRST_METADATA_VERIFIED: ${{ steps.first_metadata.outcome == 'success' }}
+          FIRST_BUNDLE_ID: ${{ needs.first_arm.outputs.bundle_id }}
+          FIRST_BUNDLE_DIGEST: ${{ needs.first_arm.outputs.bundle_digest }}
+          FIRST_BUNDLE_VERIFIED: ${{ steps.first_bundle.outcome == 'success' }}
+          SECOND_RESULT_ID: ${{ needs.second_arm.outputs.result_id }}
+          SECOND_RESULT_DIGEST: ${{ needs.second_arm.outputs.result_digest }}
+          SECOND_METADATA_VERIFIED: ${{ steps.second_metadata.outcome == 'success' }}
+          SECOND_BUNDLE_ID: ${{ needs.second_arm.outputs.bundle_id }}
+          SECOND_BUNDLE_DIGEST: ${{ needs.second_arm.outputs.bundle_digest }}
+          SECOND_BUNDLE_VERIFIED: ${{ steps.second_bundle.outcome == 'success' }}
+        shell: bash
+        run: /usr/bin/python3 -I "$RUNNER_TEMP/buildrelay-bootstrap/benchmark-handoff.py" finalize
+      - *cleanup
