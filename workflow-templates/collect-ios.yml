@@ -1,5 +1,5 @@
 # Enrolled staging example. Review the native hook and release pins before copying.
-# Copy runner-handoff.py to ci/buildrelay-runner-handoff.py in the enrolled repository.
+# Set the job's collector version and SHA-256 to the reviewed release pins.
 name: Collect enrolled iOS staging evidence
 
 on:
@@ -19,10 +19,59 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       BUILDRELAY_ORGANIZATION_ID: ${{ vars.BUILDRELAY_ORGANIZATION_ID }}
       BUILDRELAY_ENROLLMENT_ID: ${{ vars.BUILDRELAY_ENROLLMENT_ID }}
+      # Replace the example tag and digest with the reviewed collector release pins.
+      BUILDRELAY_COLLECTOR_VERSION: v0.0.0
+      BUILDRELAY_COLLECTOR_SHA256: '0000000000000000000000000000000000000000000000000000000000000000'
+      # The native build must pass this exact path to xcodebuild -derivedDataPath.
+      BUILDRELAY_DERIVED_DATA: ${{ runner.temp }}/DerivedData
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install the pinned BuildRelay collector
+        id: install
+        continue-on-error: true
+        shell: /usr/bin/python3 -I {0}
+        run: |
+          import hashlib, http.client, os, re
+          from pathlib import Path
+          from urllib.parse import quote, urlsplit
+          version = os.environ['BUILDRELAY_COLLECTOR_VERSION']
+          digest = os.environ['BUILDRELAY_COLLECTOR_SHA256']
+          tag = r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?'
+          if len(version) > 128 or not re.fullmatch(tag, version) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+              raise SystemExit('Expected the approved collector release pins')
+          root = Path(os.environ['RUNNER_TEMP']) / 'buildrelay-collector'
+          root.mkdir(mode=0o700)
+          url = f'https://github.com/unitkeeper/buildrelay-distribution/releases/download/{quote(version, safe="")}/buildrelay-darwin-arm64'
+          for _ in range(5):
+              parts = urlsplit(url)
+              if parts.scheme != 'https' or parts.hostname not in {'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'} or parts.port not in {None, 443}:
+                  raise SystemExit('Collector download left the official release hosts')
+              conn = http.client.HTTPSConnection(parts.hostname, timeout=15)
+              try:
+                  conn.request('GET', parts.path + (f'?{parts.query}' if parts.query else ''), headers={'accept-encoding': 'identity'})
+                  response = conn.getresponse()
+                  location = response.getheader('Location')
+                  body = response.read(32 * 1024 * 1024 + 1) if response.status == 200 else b''
+              finally:
+                  conn.close()
+              if response.status == 200:
+                  break
+              if response.status not in {301, 302, 303, 307, 308} or not location:
+                  raise SystemExit('BuildRelay collector integrity check failed')
+              url = location
+          if not 0 < len(body) <= 32 * 1024 * 1024 or hashlib.sha256(body).hexdigest() != digest:
+              raise SystemExit('BuildRelay collector integrity check failed')
+          fd = os.open(root / 'buildrelay', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700)
+          with os.fdopen(fd, 'wb') as target:
+              target.write(body)
+      - name: Observe the build state before the native build
+        # Records whether DerivedData is empty (clean) or not (incremental) for this job (spec §§8.3, 10.1).
+        if: ${{ steps.install.outcome == 'success' }}
+        continue-on-error: true
+        run: '"$RUNNER_TEMP/buildrelay-collector/buildrelay" handoff runner observe-build'
 
       - name: Run your enrolled native build hook
         id: native
@@ -31,8 +80,9 @@ jobs:
           test "$(uname -m)" = arm64
           xcodebuild -version | grep -qx 'Xcode 27.2'
           xcodebuild -version | grep -qx 'Build version 27B52'
-          # Connect this line to your checked-in hook. It writes a run JSON to
-          # the supplied path on success or failure and preserves the native exit.
+          # Connect this line to your checked-in hook. It builds with
+          # -derivedDataPath "$BUILDRELAY_DERIVED_DATA", writes a run JSON to the
+          # supplied path on success or failure, and preserves the native exit.
           umask 077
           status=0
           /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
@@ -42,32 +92,33 @@ jobs:
 
       - name: Prepare the scoped runner observation
         id: handoff
-        if: ${{ !cancelled() && steps.native.outputs.exit-code != '' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.native.outputs.exit-code != '' }}
         continue-on-error: true
         env:
           BUILDRELAY_NATIVE_EXIT: ${{ steps.native.outputs.exit-code }}
-        run: python3 -I ci/buildrelay-runner-handoff.py prepare
+        run: '"$RUNNER_TEMP/buildrelay-collector/buildrelay" handoff runner prepare'
 
       - name: Collect policy-filtered BuildRelay evidence
         id: collect
         if: ${{ !cancelled() && steps.handoff.outcome == 'success' }}
         continue-on-error: true
-        # Replace the example commit, tag, and digest with the three reviewed release pins.
+        # Replace the example commit with the reviewed distribution commit for the same release.
         uses: unitkeeper/buildrelay-distribution/github/collect@0000000000000000000000000000000000000000
         with:
           run-file: ${{ runner.temp }}/buildrelay-runner-handoff/run.json
           runner-report-config: ${{ runner.temp }}/buildrelay-runner-handoff/policy.json
-          collector-version: v0.0.0
-          collector-sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+          collector-version: ${{ env.BUILDRELAY_COLLECTOR_VERSION }}
+          collector-sha256: ${{ env.BUILDRELAY_COLLECTOR_SHA256 }}
+          collector-path: ${{ runner.temp }}/buildrelay-collector/buildrelay
 
       - name: Submit the redacted runner report
         if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
         continue-on-error: true
         env:
           BUILDRELAY_RUNNER_REPORT: ${{ steps.collect.outputs.runner-report-path }}
-        run: python3 -I ci/buildrelay-runner-handoff.py submit
+        run: '"$RUNNER_TEMP/buildrelay-collector/buildrelay" handoff runner submit'
 
       - name: Remove temporary runner credentials
-        if: ${{ always() && steps.handoff.outcome != 'skipped' }}
+        if: ${{ always() && steps.install.outcome == 'success' && steps.handoff.outcome != 'skipped' }}
         continue-on-error: true
-        run: python3 -I ci/buildrelay-runner-handoff.py cleanup
+        run: '"$RUNNER_TEMP/buildrelay-collector/buildrelay" handoff runner cleanup'

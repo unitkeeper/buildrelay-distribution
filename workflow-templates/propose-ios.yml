@@ -24,8 +24,8 @@ jobs:
       BUILDRELAY_APPROVED_PROPOSE_REF: ${{ vars.BUILDRELAY_PROPOSE_WORKFLOW_REF }}
       BUILDRELAY_REF_PROTECTED: ${{ github.ref_protected }}
       BUILDRELAY_PROPOSAL_ID: ${{ inputs.proposal_id }}
-      BUILDRELAY_DISTRIBUTION_REVISION: ${{ vars.BUILDRELAY_DISTRIBUTION_REVISION }}
-      BUILDRELAY_PROPOSE_HANDOFF_SHA256: ${{ vars.BUILDRELAY_PROPOSE_HANDOFF_SHA256 }}
+      BUILDRELAY_COLLECTOR_VERSION: ${{ vars.BUILDRELAY_PROPOSE_COLLECTOR_VERSION }}
+      BUILDRELAY_COLLECTOR_SHA256: ${{ vars.BUILDRELAY_PROPOSE_COLLECTOR_SHA256 }}
     steps:
       - name: Check out the protected proposal revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,33 +35,45 @@ jobs:
           persist-credentials: false
           submodules: false
           lfs: false
-      - name: Verify the pinned BuildRelay handoff helper
+      - name: Install the pinned BuildRelay collector
         shell: /usr/bin/python3 -I {0}
         run: |
           import hashlib, http.client, os, re
           from pathlib import Path
-          revision = os.environ['BUILDRELAY_DISTRIBUTION_REVISION']
-          digest = os.environ['BUILDRELAY_PROPOSE_HANDOFF_SHA256']
-          if not re.fullmatch(r'[0-9a-f]{40}', revision) or not re.fullmatch(r'[0-9a-f]{64}', digest):
-              raise SystemExit('Expected an approved helper revision and checksum')
+          from urllib.parse import quote, urlsplit
+          version = os.environ['BUILDRELAY_COLLECTOR_VERSION']
+          digest = os.environ['BUILDRELAY_COLLECTOR_SHA256']
+          tag = r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?'
+          if len(version) > 128 or not re.fullmatch(tag, version) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+              raise SystemExit('Expected the approved collector release pins')
           root = Path(os.environ['RUNNER_TEMP']) / 'buildrelay-bootstrap'
           root.mkdir(mode=0o700)
-          conn = http.client.HTTPSConnection('raw.githubusercontent.com', timeout=15)
-          try:
-              conn.request('GET', f'/unitkeeper/buildrelay-distribution/{revision}/workflow-templates/propose-handoff.py',
-                           headers={'accept-encoding': 'identity'})
-              response = conn.getresponse()
-              body = response.read(65537)
-          finally:
-              conn.close()
-          if response.status != 200 or not 0 < len(body) <= 65536 or hashlib.sha256(body).hexdigest() != digest:
-              raise SystemExit('BuildRelay handoff integrity check failed')
-          fd = os.open(root / 'propose-handoff.py', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+          url = f'https://github.com/unitkeeper/buildrelay-distribution/releases/download/{quote(version, safe="")}/buildrelay-darwin-arm64'
+          for _ in range(5):
+              parts = urlsplit(url)
+              if parts.scheme != 'https' or parts.hostname not in {'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'} or parts.port not in {None, 443}:
+                  raise SystemExit('Collector download left the official release hosts')
+              conn = http.client.HTTPSConnection(parts.hostname, timeout=15)
+              try:
+                  conn.request('GET', parts.path + (f'?{parts.query}' if parts.query else ''), headers={'accept-encoding': 'identity'})
+                  response = conn.getresponse()
+                  location = response.getheader('Location')
+                  body = response.read(32 * 1024 * 1024 + 1) if response.status == 200 else b''
+              finally:
+                  conn.close()
+              if response.status == 200:
+                  break
+              if response.status not in {301, 302, 303, 307, 308} or not location:
+                  raise SystemExit('BuildRelay collector integrity check failed')
+              url = location
+          if not 0 < len(body) <= 32 * 1024 * 1024 or hashlib.sha256(body).hexdigest() != digest:
+              raise SystemExit('BuildRelay collector integrity check failed')
+          fd = os.open(root / 'buildrelay', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700)
           with os.fdopen(fd, 'wb') as target:
               target.write(body)
       - name: Stage the bounded Git diff
         shell: bash
-        run: /usr/bin/python3 -I "$RUNNER_TEMP/buildrelay-bootstrap/propose-handoff.py"
+        run: '"$RUNNER_TEMP/buildrelay-bootstrap/buildrelay" handoff propose'
       - name: Upload the proposal for human review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -2,15 +2,19 @@
 
 Use [collect-ios.yml](collect-ios.yml) for observation and [benchmark-ios.yml](benchmark-ios.yml) for authorized benchmark pairs. [propose-ios.yml](propose-ios.yml) makes a maintainer-staged patch available for human review. These workflows implement Technical Specification §§13, 14 and 15.
 
+## Record the build type
+
+`collect-ios.yml` installs the pinned collector first and runs `buildrelay handoff runner observe-build` before the native build. The step checks the directory in `BUILDRELAY_DERIVED_DATA`. It records `clean` when the directory is missing or empty and `incremental` when it holds anything else. Build with `xcodebuild -derivedDataPath "$BUILDRELAY_DERIVED_DATA"` so the observation describes the build that runs. `handoff runner prepare` copies the observation into the run's `native.cacheMode` only when it matches the same run, attempt and job and is less than 24 hours old. A build type the native hook writes itself is discarded. Comparable runs (spec v0.2.6 §10.1) need this value and the collector's observed Xcode version.
+
 ## Install the benchmark
 
 Activate benchmark dispatch after BuildRelay has registered the protected workflow and the runner endpoints are available for the enrollment. Use a collector release that supports the ordered arm jobs, signed scenario, prepared snapshot format, and `inspect-tests` decoder.
 
 1. Copy `benchmark-ios.yml` to `.github/workflows/buildrelay-benchmark.yml` on the protected default branch. Register that exact workflow and ref with BuildRelay. Use `BUILDRELAY_BENCHMARK_WORKFLOW_REF` for the full GitHub workflow ref, for example `example/mobile/.github/workflows/buildrelay-benchmark.yml@refs/heads/main`.
 2. Provision two isolated runner groups for this repository. Set `BUILDRELAY_CONTROL_RUNNER_GROUP` and `BUILDRELAY_CONTROL_RUNNER_LABEL` for the trusted prepare and finalize jobs. Set `BUILDRELAY_EPHEMERAL_RUNNER_GROUP` and `BUILDRELAY_EPHEMERAL_RUNNER_LABEL` for disposable Apple silicon macOS machines. Register each machine with `--ephemeral`, provision a clean machine per job, and destroy it after the job. Keep customer credentials and any shared build caches off the disposable machines.
-3. Install Xcode 27.2 (27B52), an eligible iOS Simulator, Apple Git, and Python 3.9 or later on the approved runner image. Select that Xcode installation with `xcode-select` when preparing the image. The collector checks its version and build against the signed plan. Set `BUILDRELAY_BENCHMARK_RUNNER_CLASS` and `BUILDRELAY_BENCHMARK_RUNNER_IMAGE` to the registered tuple.
+3. Install Xcode 27.2 (27B52), an eligible iOS Simulator, Apple Git, and Python 3.9 or later for the collector install step on the approved runner image. Select that Xcode installation with `xcode-select` when preparing the image. The collector checks its version and build against the signed plan. Set `BUILDRELAY_BENCHMARK_RUNNER_CLASS` and `BUILDRELAY_BENCHMARK_RUNNER_IMAGE` to the registered tuple.
 4. Set `BUILDRELAY_PUBLIC_ORIGIN` to `https://staging.buildrelay.sh` or `https://api.buildrelay.sh`. Set `BUILDRELAY_PLAN_TRUST_BASE64` to the standard Base64 encoding of the BuildRelay-provided public trust JSON. Verify the signing key fingerprint through your onboarding channel before setting it. Rotation uses an overlapping public key set supplied through the same channel.
-5. Pin `BUILDRELAY_DISTRIBUTION_REVISION` to the inspected distribution commit and `BUILDRELAY_BENCHMARK_HANDOFF_SHA256` to the checksum for `workflow-templates/benchmark-handoff.py` in its verified release manifest. Set `BUILDRELAY_BENCHMARK_COLLECTOR_VERSION` and `BUILDRELAY_BENCHMARK_COLLECTOR_SHA256` to the exact audited collector release and its binary checksum.
+5. Set `BUILDRELAY_BENCHMARK_COLLECTOR_VERSION` and `BUILDRELAY_BENCHMARK_COLLECTOR_SHA256` to the exact audited collector release and its binary checksum. Each job downloads that release binary, verifies its checksum, and runs `buildrelay handoff benchmark claim|prepare|run|finalize`. The collector refuses to run a handoff from a binary whose checksum differs from the pin.
 
 The template starts a registered pair from its pinned base checkout. BuildRelay dispatches each pair after approval with both plan and dispatch IDs and the persisted launch order. The two arm jobs receive bounded prepared snapshots and signed plans from GitHub artifacts. They run in order on separate disposable machines. If a benchmark run needs another attempt, request a new registered dispatch from BuildRelay.
 
@@ -51,12 +55,13 @@ The proof is part of the immutable result artifact and must be available for the
 
 ## Export a maintainer-staged proposal
 
-Copy `propose-ios.yml` to `.github/workflows/buildrelay-propose.yml` and set `BUILDRELAY_PROPOSE_WORKFLOW_REF` to its full protected ref. Pin the standalone proposal handoff with `BUILDRELAY_PROPOSE_HANDOFF_SHA256` and use the disposable runner group. A maintainer stages a reviewed Git diff as `.buildrelay/proposals/<id>.diff` on the protected default branch. Dispatch with its lowercase ID, up to 64 characters using letters, digits, underscores or hyphens and starting with a letter or digit. The workflow exports one Git diff of at most 1 MiB. Send the approved proposal through BuildRelay’s experiment submission flow so it can validate patch scope and obtain human approval before dispatch.
+Copy `propose-ios.yml` to `.github/workflows/buildrelay-propose.yml` and set `BUILDRELAY_PROPOSE_WORKFLOW_REF` to its full protected ref. Pin the collector with `BUILDRELAY_PROPOSE_COLLECTOR_VERSION` and `BUILDRELAY_PROPOSE_COLLECTOR_SHA256` and use the disposable runner group. The workflow verifies that release binary and runs `buildrelay handoff propose`. A maintainer stages a reviewed Git diff as `.buildrelay/proposals/<id>.diff` on the protected default branch. Dispatch with its lowercase ID, up to 64 characters using letters, digits, underscores or hyphens and starting with a letter or digit. The workflow exports one Git diff of at most 1 MiB. Send the approved proposal through BuildRelay’s experiment submission flow so it can validate patch scope and obtain human approval before dispatch.
 
 ## Run local handoff checks
 
 ```sh
-python3 -B -m unittest discover -s integrations/github/workflow-templates -p 'test_benchmark_handoff.py'
+(cd collector && go test ./internal/handoff/ ./cmd/buildrelay/)
+python3 -B -m unittest discover -s infra/distribution -p 'test_workflow_templates.py'
 ```
 
-The local tests require Git and Ruby for snapshot reconstruction and YAML parsing. They use synthetic inputs and make no GitHub or BuildRelay requests.
+The Go tests require Git for snapshot reconstruction, and the workflow tests require Ruby for YAML parsing. They use synthetic inputs and make no GitHub or BuildRelay requests.

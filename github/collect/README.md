@@ -2,7 +2,7 @@
 
 Run this composite action after an existing iOS build on Apple silicon macOS. It downloads a pinned collector, verifies its SHA-256, and calls `buildrelay collect` once. The collector reads an existing run JSON file and leaves `manifest.json` and `events.jsonl` in the current job’s temporary directory. Pass the output paths to another step in that job.
 
-For an enrolled staging job, use the workflow template and runner handoff from the same verified distribution release as the pinned collector.
+For an enrolled staging job, use the workflow template from the same verified distribution release as the pinned collector. The template installs that collector once, runs `buildrelay handoff runner` before and after collection, and passes the same binary to this action through `collector-path`.
 
 ## Configure the workflow
 
